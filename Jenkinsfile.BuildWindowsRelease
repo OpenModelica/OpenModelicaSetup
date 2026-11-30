@@ -40,6 +40,15 @@
 //     ENCRYPTION_KEY_CREDENTIAL or, when that is empty, C:\OMEncryptionNeeds\pass-gpg-key.txt.
 //  Both jobs take the windows-release-build lock (Lockable Resources plugin): they kill each
 //  other's omc.exe in Prepare and would share the build machine otherwise.
+//
+// Pull request build (replaces buildNightly64bitPRbuild.bat)
+//  Give GIT_BRANCH as #NUMBER, for instance #14016, to build the head of that OpenModelica
+//  pull request. BuildWindowsRelease.sh fetches it into the local branch PR_NUMBER_experimental,
+//  names the installer OpenModelica-<revision>_PR_NUMBER_experimental-64bit.exe and uploads it
+//  to nightly-builds/PRbuilds/64bit. Use a job of its own on this same Jenkinsfile so the
+//  nightly job keeps its history and schedule; it builds in the tree of the nightly build and
+//  takes the same lock.
+//  The installer is signed like any other, so only build pull requests whose code you trust.
 
 pipeline {
   // only the node with the eToken can sign; the label is fixed here, not a parameter, so a
@@ -57,7 +66,7 @@ pipeline {
     skipDefaultCheckout()
   }
   parameters {
-    string(name: 'GIT_BRANCH', defaultValue: 'master', description: 'OpenModelica tag or branch to build, master for the nightly build')
+    string(name: 'GIT_BRANCH', defaultValue: 'master', description: 'OpenModelica tag or branch to build, master for the nightly build, or #NUMBER (for instance #14016) to build that pull request')
     booleanParam(name: 'FORCE_BUILD', defaultValue: false, description: 'Delete the previous builds in c:\\dev\\OpenModelica_releases so an already built version is built again')
     string(name: 'MAKETHREADS', defaultValue: '-j16', description: 'Parallel make flag passed to BuildWindowsRelease.sh')
     booleanParam(name: 'OM_REQUIRE_SIGNING', defaultValue: true, description: 'Fail the build instead of shipping an unsigned installer')
@@ -70,7 +79,9 @@ pipeline {
     OMDEV_MSYSTEM = 'UCRT64'
     // BuildWindowsRelease.sh uploads with $HOME/.ssh/id_rsa
     HOME = '/c/dev/'
-    OM_GIT_BRANCH = "${params.GIT_BRANCH}"
+    // "#NUMBER" is a pull request; a # would start a comment in the sh command line, so pass
+    // the name of the branch that BuildWindowsRelease.sh fetches the pull request into
+    OM_GIT_BRANCH = "${params.GIT_BRANCH.trim().matches('#[0-9]+') ? 'PR_' + params.GIT_BRANCH.trim().substring(1) + '_experimental' : params.GIT_BRANCH.trim()}"
     OM_REQUIRE_SIGNING = "${params.OM_REQUIRE_SIGNING ? 'yes' : ''}"
     OM_ENABLE_ENCRYPTION = "${params.OM_ENABLE_ENCRYPTION ? 'yes' : ''}"
     // BuildWindowsRelease.sh builds the encryption release in c:\dev\e\OM64bit
@@ -81,6 +92,11 @@ pipeline {
   stages {
     stage('Prepare') {
       steps {
+        script {
+          if (params.GIT_BRANCH.trim().matches('#[0-9]+')) {
+            currentBuild.displayName = "#${env.BUILD_NUMBER} PR ${params.GIT_BRANCH.trim().substring(1)}"
+          }
+        }
         // kill leftovers from a previous build; taskkill fails when nothing runs
         bat '''
           taskkill /F /IM omc.exe /T

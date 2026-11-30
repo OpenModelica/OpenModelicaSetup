@@ -16,6 +16,13 @@ export SSHUSER=$1
 export MAKETHREADS=$2
 export PLATFORM=$3 # 32bit or 64bit
 export GIT_TAG=$4
+# a pull request is given as "#NUMBER" or as the name of its local branch, PR_NUMBER_experimental;
+# its head is fetched into that branch below
+PR_NUMBER=""
+if [[ "${GIT_TAG}" =~ ^#([0-9]+)$ ]] || [[ "${GIT_TAG}" =~ ^PR_([0-9]+)_experimental$ ]]; then
+ PR_NUMBER="${BASH_REMATCH[1]}"
+ export GIT_TAG="PR_${PR_NUMBER}_experimental"
+fi
 export OPENMODELICA_BRANCH=$GIT_TAG
 
 # to build with encryption set OM_ENABLE_ENCRYPTION=yes
@@ -148,11 +155,19 @@ git pull
 
 # update OpenModelica
 cd /c/dev/${OM_ENCRYPT}OM${PLATFORM}
-# if we build an experimental PR number skip this!
-if [[ "$OPENMODELICA_BRANCH" =~ PR_.*_experimental ]]; then
+# an experimental PR build: the installer gets the _PR_NUMBER_experimental suffix and is
+# uploaded to nightly-builds/PRbuilds/
+if [ -n "${PR_NUMBER}" ]; then
   echo "Building experimental PR build: $OPENMODELICA_BRANCH!"
   export PR_NAME=_${OPENMODELICA_BRANCH}
   export PR_BUILD="PRbuilds/"
+  # the previous build may have left this branch checked out and git does not fetch into
+  # the current branch
+  git checkout -f --detach || exit 1
+  # the tags are needed for git describe
+  git fetch --tags --force origin || exit 1
+  # the head of the pull request, also when it comes from a fork or was force pushed
+  git fetch --force origin "pull/${PR_NUMBER}/head:${OPENMODELICA_BRANCH}" || exit 1
 else
   echo "Building $OPENMODELICA_BRANCH!"
   git fetch && git fetch --tags --force
