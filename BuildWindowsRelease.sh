@@ -1,5 +1,15 @@
 #!/bin/sh -x
-# script to build the OpenModelica nightly-build
+# script to build the OpenModelica Windows installer: the nightly build, a pull request build,
+# a maintenance build or a release, depending on what is given as the fourth argument:
+#  master             the nightly build
+#  #NUMBER            the head of that pull request
+#  maintenance/vX.Y   the head of that maintenance branch
+#  vX.Y.Z[-suffix]    that release tag
+# see "where the installer goes" below for where each of them is uploaded
+#
+# everything is built below OM_BUILD_ROOT, c:\dev when not set: OpenModelica in OM64bit (e/OM64bit
+# for the encryption build), the installers in OpenModelica_releases. The Jenkins pipeline gives
+# each release series its own root, C:\OM128 for 1.28, and its own OMDev on that maintenance branch.
 # Adrian Pop [adrian.pop@liu.se]
 # 2013-10-03
 #
@@ -34,6 +44,14 @@ fi
 
 # set the path to our tools
 export PATH=$PATH:/c/Program\ Files/TortoiseSVN/bin/:/c/bin/jdk/bin:/c/bin/nsis/:/c/bin/git/bin:/c/Program\ Files/Git/bin:/c/Program\ Files/Microsoft/jdk-21.0.1.12-hotspot/
+
+# the root of the build, as c:/dev for Windows and as /c/dev for msys
+OM_ROOT_WIN=`cygpath -m "${OM_BUILD_ROOT:-c:/dev}"`
+OM_ROOT=`cygpath -u "${OM_ROOT_WIN}"`
+if [ ! -d "${OM_ROOT}/${OM_ENCRYPT}OM${PLATFORM}" ]; then
+ echo "ERROR: there is no OpenModelica checkout in ${OM_ROOT}/${OM_ENCRYPT}OM${PLATFORM}"
+ exit 1
+fi
 
 # is this a PR build?
 PR_BUILD=""
@@ -140,8 +158,8 @@ if [ ! -z "${TEMP}" ]; then
 fi
 
 # set the OPENMODELICAHOME and OPENMODELICALIBRARY
-export OPENMODELICAHOME="c:/dev/${OM_ENCRYPT}OM${PLATFORM}/build"
-export OPENMODELICALIBRARY="c:/dev/${OM_ENCRYPT}OM${PLATFORM}/build/lib/omlibrary"
+export OPENMODELICAHOME="${OM_ROOT_WIN}/${OM_ENCRYPT}OM${PLATFORM}/build"
+export OPENMODELICALIBRARY="${OM_ROOT_WIN}/${OM_ENCRYPT}OM${PLATFORM}/build/lib/omlibrary"
 
 export OMDEVWIN=${OMDEV}
 export OMDEVMSYS=`cygpath -u ${OMDEV}`
@@ -154,7 +172,7 @@ cd ${OMDEVMSYS}
 git pull
 
 # update OpenModelica
-cd /c/dev/${OM_ENCRYPT}OM${PLATFORM}
+cd ${OM_ROOT}/${OM_ENCRYPT}OM${PLATFORM}
 # an experimental PR build: the installer gets the _PR_NUMBER_experimental suffix and is
 # uploaded to nightly-builds/PRbuilds/
 if [ -n "${PR_NUMBER}" ]; then
@@ -170,10 +188,15 @@ if [ -n "${PR_NUMBER}" ]; then
   git fetch --force origin "pull/${PR_NUMBER}/head:${OPENMODELICA_BRANCH}" || exit 1
 else
   echo "Building $OPENMODELICA_BRANCH!"
-  git fetch && git fetch --tags --force
-  # attempt to reset to origin
-  git checkout "$OPENMODELICA_BRANCH" && git reset --hard "origin/$OPENMODELICA_BRANCH" || true
-  git reset --hard "$OPENMODELICA_BRANCH" && git checkout "$OPENMODELICA_BRANCH" && git submodule update --force --init --recursive && git pull --recurse-submodules && git fetch && git fetch --tags --force || exit 1
+  git fetch --force origin || exit 1
+  git fetch --tags --force origin || exit 1
+  if git rev-parse -q --verify "refs/remotes/origin/${OPENMODELICA_BRANCH}" > /dev/null; then
+    # a branch: make the local branch the same as the one on origin
+    git checkout -f -B "$OPENMODELICA_BRANCH" "origin/$OPENMODELICA_BRANCH" || exit 1
+  else
+    # a tag: the checkout is detached and there is nothing to pull
+    git checkout -f --detach "$OPENMODELICA_BRANCH" || exit 1
+  fi
 fi
 git checkout -f "$OPENMODELICA_BRANCH" || exit 1
 git reset --hard "$OPENMODELICA_BRANCH" || exit 1
@@ -199,8 +222,33 @@ if [ "${REVISION_FULL}" != "${REVISION_SHORT}" ]; then
   NSIS_NIGHTLY="//DOMNIGHTLY=1"
 fi
 
+# where the installer goes on build.openmodelica.org, below omc/builds/windows/, and which
+# users guide it ships:
+#  master or any other branch   nightly-builds/              the latest guide
+#  a pull request               nightly-builds/PRbuilds/     the latest guide
+#  maintenance/vX.Y             releases/X.Y/maintenance/    the guide of X.Y
+#  a tag vX.Y.Z[-suffix]        releases/X.Y/Z[-suffix]/     the guide of X.Y
+# followed by e/ for the encryption build and by the platform. OM_UPLOAD_DIR overrides the
+# directory. A release directory holds one release, so it gets no OpenModelica-latest.exe link.
+UPLOAD_DIR="nightly-builds/${PR_BUILD}"
+UPLOAD_LATEST="yes"
+DOC_VERSION=""
+if [[ "${GIT_TAG}" =~ ^maintenance/v([0-9]+\.[0-9]+)$ ]]; then
+  DOC_VERSION="${BASH_REMATCH[1]}"
+  UPLOAD_DIR="releases/${DOC_VERSION}/maintenance/"
+elif [[ "${GIT_TAG}" =~ ^v([0-9]+\.[0-9]+)\.([0-9]+[-.A-Za-z0-9]*)$ ]]; then
+  DOC_VERSION="${BASH_REMATCH[1]}"
+  UPLOAD_DIR="releases/${DOC_VERSION}/${BASH_REMATCH[2]}/"
+  UPLOAD_LATEST=""
+fi
+if [ -n "${OM_UPLOAD_DIR}" ]; then
+  UPLOAD_DIR="${OM_UPLOAD_DIR%/}/"
+fi
+REMOTE_DIR="/var/www/build.openmodelica.org/omc/builds/windows/${UPLOAD_DIR}${OM_ENCRYPT}${PLATFORM}"
+echo "The installer is uploaded to ${REMOTE_DIR}"
+
 # Directory prefix
-export OMC_INSTALL_PREFIX="/c/dev/OpenModelica_releases/${OM_ENCRYPT}${REVISION}/"
+export OMC_INSTALL_PREFIX="${OM_ROOT}/OpenModelica_releases/${OM_ENCRYPT}${REVISION}/"
 # file suffix
 export OMC_FILE_PREFIX="OpenModelica-${REVISION}-${PLATFORM}${OM_ENCRYPT_SUFFIX}"
 # make the file prefix
@@ -214,7 +262,7 @@ echo "Revision ${OMC_INSTALL_FILE_PREFIX}.exe already exists! Check the server .
 else
 
 # clean
-rm -rf /c/dev/OpenModelica_releases/${OM_ENCRYPT}/v*
+rm -rf ${OM_ROOT}/OpenModelica_releases/${OM_ENCRYPT}/v*
 rm -rf build
 git submodule foreach --recursive  "git fetch --tags --force && git reset --hard && git clean -fdxq -e /git -e /svn" || exit 1
 git clean -fdxq -e OMSetup || exit 1
@@ -225,12 +273,12 @@ git submodule status --recursive
 mkdir -p ${OMC_INSTALL_PREFIX}
 
 # update OpenModelicaSetup
-cd /c/dev/${OM_ENCRYPT}OM${PLATFORM}/OMSetup
+cd ${OM_ROOT}/${OM_ENCRYPT}OM${PLATFORM}/OMSetup
 git checkout master
 git pull
 
 # build OpenModelica
-cd /c/dev/${OM_ENCRYPT}OM${PLATFORM}
+cd ${OM_ROOT}/${OM_ENCRYPT}OM${PLATFORM}
 echo "Cleaning OpenModelica"
 git clean -dfx
 git submodule foreach --recursive git clean -dfx
@@ -254,18 +302,31 @@ cmake -S . -B build_cmake -G "MSYS Makefiles" \
       -DCMAKE_CXX_COMPILER=clang++ \
       ${CMAKE_ENCRYPTION_FLAG}
 cmake --build build_cmake --parallel ${CMAKE_BUILD_PARALLEL} --target install
-cd /c/dev/${OM_ENCRYPT}OM${PLATFORM}
+cd ${OM_ROOT}/${OM_ENCRYPT}OM${PLATFORM}
 
 # wget the html & pdf versions of OpenModelica users guide
-cd /c/dev/${OM_ENCRYPT}OM${PLATFORM}/build/share/doc/omc
-wget --no-check-certificate https://openmodelica.org/doc/openmodelica-doc-latest.tar.xz
-tar -xJf openmodelica-doc-latest.tar.xz --strip-components=2
-rm openmodelica-doc-latest.tar.xz
-wget --no-check-certificate https://openmodelica.org/doc/OpenModelicaUsersGuide/OpenModelicaUsersGuide-latest.pdf
-#cp OpenModelicaUsersGuide-latest.pdf OpenModelicaUsersGuide-latest.pdf
+cd ${OM_ROOT}/${OM_ENCRYPT}OM${PLATFORM}/build/share/doc/omc
+# a maintenance build or a release ships the guide of its version; that one is published
+# with the X.Y.0 release, until then (and for the nightly build) ship the latest guide
+DOC_URL="https://openmodelica.org/doc"
+DOC_ARCHIVE="openmodelica-doc-latest.tar.xz"
+DOC_PDF="OpenModelicaUsersGuide-latest.pdf"
+if [ -n "${DOC_VERSION}" ]; then
+  if wget -q --spider --no-check-certificate "${DOC_URL}/openmodelica-doc-v${DOC_VERSION}.0.tar.xz"; then
+    DOC_ARCHIVE="openmodelica-doc-v${DOC_VERSION}.0.tar.xz"
+  fi
+  if wget -q --spider --no-check-certificate "${DOC_URL}/OpenModelicaUsersGuide/OpenModelicaUsersGuide-${DOC_VERSION}.pdf"; then
+    DOC_PDF="OpenModelicaUsersGuide-${DOC_VERSION}.pdf"
+  fi
+fi
+wget --no-check-certificate "${DOC_URL}/${DOC_ARCHIVE}"
+tar -xJf "${DOC_ARCHIVE}" --strip-components=2
+rm "${DOC_ARCHIVE}"
+# the installer makes its shortcut to OpenModelicaUsersGuide-latest.pdf
+wget --no-check-certificate -O OpenModelicaUsersGuide-latest.pdf "${DOC_URL}/OpenModelicaUsersGuide/${DOC_PDF}"
 
 # get Figaro - let's not do that for now as it has log4j inside
-#cd /c/dev/${OM_ENCRYPT}OM${PLATFORM}/build/share
+#cd ${OM_ROOT}/${OM_ENCRYPT}OM${PLATFORM}/build/share
 # do not get it from sourceforge as it fails sometimes!
 #wget --no-check-certificate -O jEdit4.5_VisualFigaro.zip https://sourceforge.net/p/visualfigaro/code/HEAD/tree/Trunk/Package/4_Packages_livrables/jEdit4.5_VisualFigaro.zip?format=raw
 #wget --no-check-certificate -O jEdit4.5_VisualFigaro.zip https://build.openmodelica.org/omc/figaro/v1.12/jEdit4.5_VisualFigaro.zip
@@ -273,7 +334,7 @@ wget --no-check-certificate https://openmodelica.org/doc/OpenModelicaUsersGuide/
 #rm jEdit4.5_VisualFigaro.zip
 
 # build the installer
-cd /c/dev/${OM_ENCRYPT}OM${PLATFORM}/OMSetup
+cd ${OM_ROOT}/${OM_ENCRYPT}OM${PLATFORM}/OMSetup
 rm -rf 	OMLibraries.nsh
 # generate the list of files for the installer
 python GenerateFilesList.py --MSYSRUNTIME="${MSYSRUNTIME}"
@@ -296,7 +357,7 @@ fi
 mv OpenModelica.exe ${OMC_INSTALL_FILE_PREFIX}.exe
 
 # gather the svn log
-cd /c/dev/${OM_ENCRYPT}OM${PLATFORM}
+cd ${OM_ROOT}/${OM_ENCRYPT}OM${PLATFORM}
 git log --name-status --graph --submodule > ${OMC_INSTALL_FILE_PREFIX}-ChangeLog.txt
 
 # make the readme
@@ -344,7 +405,7 @@ echo "Read more about OpenModelica at https://openmodelica.org" >> ${OMC_INSTALL
 echo "Contact us at OpenModelica@ida.liu.se for further issues or questions." >> ${OMC_INSTALL_FILE_PREFIX}-README.txt
 
 # make the testsuite-trace
-#cd /c/dev/${OM_ENCRYPT}OM${PLATFORM}
+#cd ${OM_ROOT}/${OM_ENCRYPT}OM${PLATFORM}
 #echo "Running testsuite trace"
 #make -f 'Makefile.omdev.mingw' ${MAKETHREADS} testlogwindows > tmpTime.log 2>&1
 
@@ -360,7 +421,7 @@ ls -lah ${OMC_INSTALL_PREFIX}
 
 cd ${OMC_INSTALL_PREFIX}
 
-FILE_PATH=/var/www/build.openmodelica.org/omc/builds/windows/nightly-builds/${PR_BUILD}${OM_ENCRYPT}${PLATFORM}/${OMC_FILE_PREFIX}.exe
+FILE_PATH=${REMOTE_DIR}/${OMC_FILE_PREFIX}.exe
 
 # check if already on the server
 
@@ -369,25 +430,27 @@ ssh -i $HOME/.ssh/id_rsa -o UserKnownHostsFile=$HOME/.ssh/known_hosts -q ${SSHUS
 
 if [ "${SHOULD_COPY}" = true ]; then
 
-# move the last nightly build to the older location
+# move the previous build to the older location; the directory of a new release does not exist yet
 ssh -i $HOME/.ssh/id_rsa -o UserKnownHostsFile=$HOME/.ssh/known_hosts ${SSHUSER}@build.openmodelica.org <<ENDSSH
 #commands to run on remote host
-cd /var/www/build.openmodelica.org/omc/builds/windows/nightly-builds/${PR_BUILD}${OM_ENCRYPT}${PLATFORM}/
+mkdir -p ${REMOTE_DIR}/older
+cd ${REMOTE_DIR}/ || exit 1
 #rm -f older/*.* || true
 mv -f OpenModelica* older/ || true
 ENDSSH
-scp  -i $HOME/.ssh/id_rsa -o UserKnownHostsFile=$HOME/.ssh/known_hosts OpenModelica*${PLATFORM}* ${SSHUSER}@build.openmodelica.org:/var/www/build.openmodelica.org/omc/builds/windows/nightly-builds/${PR_BUILD}${OM_ENCRYPT}${PLATFORM}/
+scp  -i $HOME/.ssh/id_rsa -o UserKnownHostsFile=$HOME/.ssh/known_hosts OpenModelica*${PLATFORM}* ${SSHUSER}@build.openmodelica.org:${REMOTE_DIR}/
 ssh  -i $HOME/.ssh/id_rsa -o UserKnownHostsFile=$HOME/.ssh/known_hosts ${SSHUSER}@build.openmodelica.org <<ENDSSH
 #commands to run on remote host
-cd /var/www/build.openmodelica.org/omc/builds/windows/nightly-builds/${PR_BUILD}${OM_ENCRYPT}${PLATFORM}/
+cd ${REMOTE_DIR}/ || exit 1
 pwd
-echo "ln -s ${OMC_FILE_PREFIX}.exe OpenModelica-latest.exe"
-ln -s ${OMC_FILE_PREFIX}.exe OpenModelica-latest.exe
-ls -lah
-echo "md5sum OpenModelica-latest.exe | cut -f 1 -d ' ' > OpenModelica-latest.exe.md5sum"
-md5sum OpenModelica-latest.exe | cut -f 1 -d ' ' > OpenModelica-latest.exe.md5sum
-cp OpenModelica-latest.exe.md5sum ${OMC_FILE_PREFIX}.exe.md5sum
-cat OpenModelica-latest.exe.md5sum
+echo "md5sum ${OMC_FILE_PREFIX}.exe | cut -f 1 -d ' ' > ${OMC_FILE_PREFIX}.exe.md5sum"
+md5sum ${OMC_FILE_PREFIX}.exe | cut -f 1 -d ' ' > ${OMC_FILE_PREFIX}.exe.md5sum
+cat ${OMC_FILE_PREFIX}.exe.md5sum
+if [ "${UPLOAD_LATEST}" = "yes" ]; then
+  echo "ln -s ${OMC_FILE_PREFIX}.exe OpenModelica-latest.exe"
+  ln -s ${OMC_FILE_PREFIX}.exe OpenModelica-latest.exe
+  cp ${OMC_FILE_PREFIX}.exe.md5sum OpenModelica-latest.exe.md5sum
+fi
 ls -lah
 ENDSSH
 
