@@ -230,6 +230,8 @@ fi
 #  a tag vX.Y.Z[-suffix]        releases/X.Y/Z[-suffix]/     the guide of X.Y
 # followed by e/ for the encryption build and by the platform. OM_UPLOAD_DIR overrides the
 # directory. A release directory holds one release, so it gets no OpenModelica-latest.exe link.
+# On the server e is a link to encryption/, which holds the .htaccess that puts the encryption
+# builds behind a password; see "make the directory on the server" below.
 UPLOAD_DIR="nightly-builds/${PR_BUILD}"
 UPLOAD_LATEST="yes"
 DOC_VERSION=""
@@ -244,7 +246,8 @@ fi
 if [ -n "${OM_UPLOAD_DIR}" ]; then
   UPLOAD_DIR="${OM_UPLOAD_DIR%/}/"
 fi
-REMOTE_DIR="/var/www/build.openmodelica.org/omc/builds/windows/${UPLOAD_DIR}${OM_ENCRYPT}${PLATFORM}"
+REMOTE_ROOT="/var/www/build.openmodelica.org/omc/builds/windows"
+REMOTE_DIR="${REMOTE_ROOT}/${UPLOAD_DIR}${OM_ENCRYPT}${PLATFORM}"
 echo "The installer is uploaded to ${REMOTE_DIR}"
 
 # Directory prefix
@@ -430,14 +433,32 @@ ssh -i $HOME/.ssh/id_rsa -o UserKnownHostsFile=$HOME/.ssh/known_hosts -q ${SSHUS
 
 if [ "${SHOULD_COPY}" = true ]; then
 
-# move the previous build to the older location; the directory of a new release does not exist yet
-ssh -i $HOME/.ssh/id_rsa -o UserKnownHostsFile=$HOME/.ssh/known_hosts ${SSHUSER}@build.openmodelica.org <<ENDSSH
+# make the directory on the server, the one of a new release does not exist yet, and move the
+# previous build to the older location.
+# An encryption build must not be downloadable without the password: its directory is
+# encryption/ with the .htaccess of the nightly encryption builds in it and e is a link to that.
+# Nothing is uploaded when the .htaccess is not there.
+REMOTE_PROTECT=""
+if [ -n "${OM_ENCRYPT}" ]; then
+REMOTE_PROTECT="cd ${REMOTE_ROOT}/${UPLOAD_DIR} || exit 1
+if [ ! -e encryption ]; then mkdir encryption || exit 1; fi
+if [ ! -e e ] && [ ! -L e ]; then ln -s encryption e || exit 1; fi
+if [ ! -f encryption/.htaccess ]; then cp ${REMOTE_ROOT}/nightly-builds/encryption/.htaccess encryption/.htaccess || exit 1; fi
+if [ ! -s e/.htaccess ]; then echo 'ERROR: there is no .htaccess in ${REMOTE_ROOT}/${UPLOAD_DIR}e/'; exit 1; fi"
+fi
+if ! ssh -i $HOME/.ssh/id_rsa -o UserKnownHostsFile=$HOME/.ssh/known_hosts ${SSHUSER}@build.openmodelica.org <<ENDSSH
 #commands to run on remote host
-mkdir -p ${REMOTE_DIR}/older
+mkdir -p ${REMOTE_ROOT}/${UPLOAD_DIR} || exit 1
+${REMOTE_PROTECT}
+mkdir -p ${REMOTE_DIR}/older || exit 1
 cd ${REMOTE_DIR}/ || exit 1
 #rm -f older/*.* || true
 mv -f OpenModelica* older/ || true
 ENDSSH
+then
+  echo "ERROR: could not prepare ${REMOTE_DIR} on build.openmodelica.org, the installer is not uploaded"
+  exit 1
+fi
 scp  -i $HOME/.ssh/id_rsa -o UserKnownHostsFile=$HOME/.ssh/known_hosts OpenModelica*${PLATFORM}* ${SSHUSER}@build.openmodelica.org:${REMOTE_DIR}/
 ssh  -i $HOME/.ssh/id_rsa -o UserKnownHostsFile=$HOME/.ssh/known_hosts ${SSHUSER}@build.openmodelica.org <<ENDSSH
 #commands to run on remote host

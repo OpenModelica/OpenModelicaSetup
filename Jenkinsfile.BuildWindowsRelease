@@ -49,6 +49,10 @@
 //  build goes to nightly-builds/64bit) and ships the users guide of X.Y once it is
 //  published. Only an installer built from a tag is a release for the installer, anything
 //  else installs as a nightly build. UPLOAD_DIR sends the installer elsewhere.
+//  The directories are created on the server by the upload, so SSHUSER has to be allowed to
+//  make releases/X.Y there. With OM_ENABLE_ENCRYPTION the upload goes to e/64bit below them,
+//  where e is a link to encryption/ and that gets the .htaccess of the nightly encryption
+//  builds, so that the installer is behind the password from the start.
 //  A release series is built in a directory of its own, C:\OM128 for maintenance/v1.28 and
 //  the v1.28.* tags, with the same layout as c:\dev: OM64bit, OpenModelica_releases and its own
 //  OMDev, C:\OM128\OMDev, on the maintenance/v1.28 branch of OMDevUCRT. That branch has to
@@ -124,6 +128,7 @@ pipeline {
     string(name: 'GIT_BRANCH', defaultValue: 'master', description: 'What to build: master for the nightly build, maintenance/vX.Y for a maintenance build, a tag such as v1.28.0 for a release, or #NUMBER (for instance #14016) for that pull request')
     string(name: 'BUILD_ROOT', defaultValue: '', description: 'Directory on the node to build in; empty to pick it from GIT_BRANCH: C:\\OM128 for maintenance/v1.28 and the v1.28.* tags, c:\\dev for anything else')
     string(name: 'OMDEV_BRANCH', defaultValue: '', description: 'OMDevUCRT branch to build with; empty to pick it from GIT_BRANCH: maintenance/v1.28 for maintenance/v1.28 and the v1.28.* tags, master for anything else')
+    string(name: 'SSHUSER', defaultValue: 'adrpo', description: 'User on build.openmodelica.org that the installer is uploaded as')
     string(name: 'UPLOAD_DIR', defaultValue: '', description: 'Directory on build.openmodelica.org below omc/builds/windows/ to upload to, for instance releases/1.28/maintenance; empty to pick it from GIT_BRANCH')
     booleanParam(name: 'FORCE_BUILD', defaultValue: false, description: 'Delete the previous builds in OpenModelica_releases so an already built version is built again')
     string(name: 'MAKETHREADS', defaultValue: '-j16', description: 'Parallel make flag passed to BuildWindowsRelease.sh')
@@ -237,7 +242,7 @@ pipeline {
               set "PATH=%PATH%;C:\\Program Files\\TortoiseSVN\\bin\\;c:\\bin\\jdk\\bin;c:\\bin\\nsis\\;c:\\bin\\git\\bin;c:\\Program Files\\Git\\bin"
               cd /d "%OM_RELEASES%" || exit /b 1
               set MSYSTEM=%OMDEV_MSYSTEM%
-              "%OMDEV%\\tools\\msys\\usr\\bin\\sh" --login -c "time %OM_DIR_MSYS%/OMSetup/BuildWindowsRelease.sh adrpo %MAKETHREADS% 64bit %OM_GIT_BRANCH%"
+              "%OMDEV%\\tools\\msys\\usr\\bin\\sh" --login -c "time %OM_DIR_MSYS%/OMSetup/BuildWindowsRelease.sh %SSHUSER% %MAKETHREADS% 64bit %OM_GIT_BRANCH%"
             '''
           }
           if (params.TOKEN_CREDENTIAL) {
