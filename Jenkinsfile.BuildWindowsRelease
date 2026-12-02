@@ -70,10 +70,13 @@
 //  takes the same lock.
 //  The installer is signed like any other, so only build pull requests whose code you trust.
 
+// The first build after a parameter is added runs before Jenkins knows it, so params.X is null
+// there: the helpers and the environment below take a missing parameter as its default.
+
 // the release series of a maintenance branch or a release tag: 1.28 for maintenance/v1.28,
 // v1.28.0 and v1.28.0-dev.beta.1, empty for anything else
 def omSeries(String ref) {
-  def r = ref.trim().replaceFirst('^maintenance/', '')
+  def r = (ref ?: '').trim().replaceFirst('^maintenance/', '')
   if (!r.matches('v[0-9]+\\.[0-9]+(\\..*)?')) {
     return ''
   }
@@ -83,7 +86,7 @@ def omSeries(String ref) {
 
 // where everything is built: c:\dev, or C:\OM128 for the 1.28 series
 def omBuildRoot(String root, String ref) {
-  if (root.trim()) {
+  if (root?.trim()) {
     return root.trim().replace('/', '\\').replaceAll('\\\\+$', '')
   }
   def series = omSeries(ref)
@@ -97,7 +100,7 @@ def omDevDir(String root, String ref) {
 }
 
 def omDevBranch(String branch, String ref) {
-  if (branch.trim()) {
+  if (branch?.trim()) {
     return branch.trim()
   }
   def series = omSeries(ref)
@@ -146,8 +149,9 @@ pipeline {
     HOME = '/c/dev/'
     // "#NUMBER" is a pull request; a # would start a comment in the sh command line, so pass
     // the name of the branch that BuildWindowsRelease.sh fetches the pull request into
-    OM_GIT_BRANCH = "${params.GIT_BRANCH.trim().matches('#[0-9]+') ? 'PR_' + params.GIT_BRANCH.trim().substring(1) + '_experimental' : params.GIT_BRANCH.trim()}"
-    OM_UPLOAD_DIR = "${params.UPLOAD_DIR.trim()}"
+    OM_GIT_BRANCH = "${(params.GIT_BRANCH ?: 'master').trim().matches('#[0-9]+') ? 'PR_' + (params.GIT_BRANCH ?: 'master').trim().substring(1) + '_experimental' : (params.GIT_BRANCH ?: 'master').trim()}"
+    OM_UPLOAD_DIR = "${(params.UPLOAD_DIR ?: '').trim()}"
+    OM_SSHUSER = "${(params.SSHUSER ?: '').trim() ?: 'adrpo'}"
     OM_REQUIRE_SIGNING = "${params.OM_REQUIRE_SIGNING ? 'yes' : ''}"
     OM_ENABLE_ENCRYPTION = "${params.OM_ENABLE_ENCRYPTION ? 'yes' : ''}"
     // BuildWindowsRelease.sh builds the encryption release in e\OM64bit
@@ -159,8 +163,8 @@ pipeline {
     stage('Prepare') {
       steps {
         script {
-          if (params.GIT_BRANCH.trim().matches('#[0-9]+')) {
-            currentBuild.displayName = "#${env.BUILD_NUMBER} PR ${params.GIT_BRANCH.trim().substring(1)}"
+          if ((params.GIT_BRANCH ?: 'master').trim().matches('#[0-9]+')) {
+            currentBuild.displayName = "#${env.BUILD_NUMBER} PR ${(params.GIT_BRANCH ?: 'master').trim().substring(1)}"
           }
         }
         // kill leftovers from a previous build; taskkill fails when nothing runs
@@ -242,7 +246,7 @@ pipeline {
               set "PATH=%PATH%;C:\\Program Files\\TortoiseSVN\\bin\\;c:\\bin\\jdk\\bin;c:\\bin\\nsis\\;c:\\bin\\git\\bin;c:\\Program Files\\Git\\bin"
               cd /d "%OM_RELEASES%" || exit /b 1
               set MSYSTEM=%OMDEV_MSYSTEM%
-              "%OMDEV%\\tools\\msys\\usr\\bin\\sh" --login -c "time %OM_DIR_MSYS%/OMSetup/BuildWindowsRelease.sh %SSHUSER% %MAKETHREADS% 64bit %OM_GIT_BRANCH%"
+              "%OMDEV%\\tools\\msys\\usr\\bin\\sh" --login -c "time %OM_DIR_MSYS%/OMSetup/BuildWindowsRelease.sh %OM_SSHUSER% %MAKETHREADS% 64bit %OM_GIT_BRANCH%"
             '''
           }
           if (params.TOKEN_CREDENTIAL) {
