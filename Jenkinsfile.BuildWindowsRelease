@@ -1,4 +1,5 @@
-// Jenkins pipeline that builds the OpenModelica Windows release/nightly installer.
+// Jenkins pipeline that builds the OpenModelica Windows installer: the nightly build, a
+// maintenance build, a release or a pull request build, depending on GIT_BRANCH.
 // It does what the job's batch step and bn.bat (buildNightly64bit.bat) did, but binds the
 // eToken password with withCredentials so BuildWindowsRelease.sh can sign from an agent
 // running in session 0 (no SafeNet login).
@@ -41,6 +42,25 @@
 //  Both jobs take the windows-release-build lock (Lockable Resources plugin): they kill each
 //  other's omc.exe in Prepare and would share the build machine otherwise.
 //
+// Maintenance and release builds
+//  Give GIT_BRANCH as maintenance/vX.Y to build the head of that maintenance branch or as a
+//  tag, vX.Y.Z or vX.Y.Z-dev.beta.N, to build that release. BuildWindowsRelease.sh uploads
+//  them to releases/X.Y/maintenance/64bit and releases/X.Y/Z[-suffix]/64bit (the nightly
+//  build goes to nightly-builds/64bit) and ships the users guide of X.Y once it is
+//  published. Only an installer built from a tag is a release for the installer, anything
+//  else installs as a nightly build. UPLOAD_DIR sends the installer elsewhere.
+//  The directories are created on the server by the upload, so SSHUSER has to be allowed to
+//  make releases/X.Y there. With OM_ENABLE_ENCRYPTION the upload goes to e/64bit below them,
+//  where e is a link to encryption/ and that gets the .htaccess of the nightly encryption
+//  builds, so that the installer is behind the password from the start.
+//  A release series is built in a directory of its own, C:\OM128 for maintenance/v1.28 and
+//  the v1.28.* tags, with the same layout as c:\dev: OM64bit, OpenModelica_releases and its own
+//  OMDev, C:\OM128\OMDev, on the maintenance/v1.28 branch of OMDevUCRT. That branch has to
+//  exist before the first build. BUILD_ROOT and OMDEV_BRANCH override the two. The directory
+//  is created and filled by the first build.
+//  Use a job of its own per maintenance branch on this same Jenkinsfile, and one for the
+//  releases where the tag is typed in. They take the same lock as the nightly build.
+//
 // Pull request build (replaces buildNightly64bitPRbuild.bat)
 //  Give GIT_BRANCH as #NUMBER, for instance #14016, to build the head of that OpenModelica
 //  pull request. BuildWindowsRelease.sh fetches it into the local branch PR_NUMBER_experimental,
@@ -49,6 +69,48 @@
 //  nightly job keeps its history and schedule; it builds in the tree of the nightly build and
 //  takes the same lock.
 //  The installer is signed like any other, so only build pull requests whose code you trust.
+
+// The first build after a parameter is added runs before Jenkins knows it, so params.X is null
+// there: the helpers and the environment below take a missing parameter as its default.
+
+// the release series of a maintenance branch or a release tag: 1.28 for maintenance/v1.28,
+// v1.28.0 and v1.28.0-dev.beta.1, empty for anything else
+def omSeries(String ref) {
+  def r = (ref ?: '').trim().replaceFirst('^maintenance/', '')
+  if (!r.matches('v[0-9]+\\.[0-9]+(\\..*)?')) {
+    return ''
+  }
+  def parts = r.substring(1).split('\\.')
+  return parts[0] + '.' + parts[1]
+}
+
+// where everything is built: c:\dev, or C:\OM128 for the 1.28 series
+def omBuildRoot(String root, String ref) {
+  if (root?.trim()) {
+    return root.trim().replace('/', '\\').replaceAll('\\\\+$', '')
+  }
+  def series = omSeries(ref)
+  return series ? 'C:\\OM' + series.replace('.', '') : 'c:\\dev'
+}
+
+// the nightly build uses C:\OMDevUCRT, a release series the OMDev in its own directory
+def omDevDir(String root, String ref) {
+  def buildRoot = omBuildRoot(root, ref)
+  return buildRoot.equalsIgnoreCase('c:\\dev') ? 'C:\\OMDevUCRT' : buildRoot + '\\OMDev'
+}
+
+def omDevBranch(String branch, String ref) {
+  if (branch?.trim()) {
+    return branch.trim()
+  }
+  def series = omSeries(ref)
+  return series ? 'maintenance/v' + series : 'master'
+}
+
+// c:\dev\e as /c/dev/e
+def omMsysPath(String path) {
+  return '/' + path.substring(0, 1).toLowerCase() + path.substring(2).replace('\\', '/')
+}
 
 pipeline {
   // only the node with the eToken can sign; the label is fixed here, not a parameter, so a
@@ -62,12 +124,16 @@ pipeline {
     timeout(time: 12, unit: 'HOURS')
     // the nightly and the encryption job run on the same node, one at a time
     lock(resource: 'windows-release-build')
-    // the build uses the fixed c:\dev layout, not the workspace
+    // the build uses the fixed layout below c:\dev or C:\OM<series>, not the workspace
     skipDefaultCheckout()
   }
   parameters {
-    string(name: 'GIT_BRANCH', defaultValue: 'master', description: 'OpenModelica tag or branch to build, master for the nightly build, or #NUMBER (for instance #14016) to build that pull request')
-    booleanParam(name: 'FORCE_BUILD', defaultValue: false, description: 'Delete the previous builds in c:\\dev\\OpenModelica_releases so an already built version is built again')
+    string(name: 'GIT_BRANCH', defaultValue: 'master', description: 'What to build: master for the nightly build, maintenance/vX.Y for a maintenance build, a tag such as v1.28.0 for a release, or #NUMBER (for instance #14016) for that pull request')
+    string(name: 'BUILD_ROOT', defaultValue: '', description: 'Directory on the node to build in; empty to pick it from GIT_BRANCH: C:\\OM128 for maintenance/v1.28 and the v1.28.* tags, c:\\dev for anything else')
+    string(name: 'OMDEV_BRANCH', defaultValue: '', description: 'OMDevUCRT branch to build with; empty to pick it from GIT_BRANCH: maintenance/v1.28 for maintenance/v1.28 and the v1.28.* tags, master for anything else')
+    string(name: 'SSHUSER', defaultValue: 'adrpo', description: 'User on build.openmodelica.org that the installer is uploaded as')
+    string(name: 'UPLOAD_DIR', defaultValue: '', description: 'Directory on build.openmodelica.org below omc/builds/windows/ to upload to, for instance releases/1.28/maintenance; empty to pick it from GIT_BRANCH')
+    booleanParam(name: 'FORCE_BUILD', defaultValue: false, description: 'Delete the previous builds in OpenModelica_releases so an already built version is built again')
     string(name: 'MAKETHREADS', defaultValue: '-j16', description: 'Parallel make flag passed to BuildWindowsRelease.sh')
     booleanParam(name: 'OM_REQUIRE_SIGNING', defaultValue: true, description: 'Fail the build instead of shipping an unsigned installer')
     booleanParam(name: 'OM_ENABLE_ENCRYPTION', defaultValue: false, description: 'Build the encryption-enabled release')
@@ -75,26 +141,30 @@ pipeline {
     string(name: 'TOKEN_CREDENTIAL', defaultValue: 'osmc-token-password', description: 'Id of the Jenkins secret-text credential holding the eToken password, empty to sign via the SafeNet single sign-on')
   }
   environment {
-    OMDEV = 'C:\\OMDevUCRT'
+    OM_BUILD_ROOT = "${omBuildRoot(params.BUILD_ROOT, params.GIT_BRANCH)}"
+    OMDEV = "${omDevDir(params.BUILD_ROOT, params.GIT_BRANCH)}"
+    OMDEV_BRANCH = "${omDevBranch(params.OMDEV_BRANCH, params.GIT_BRANCH)}"
     OMDEV_MSYSTEM = 'UCRT64'
     // BuildWindowsRelease.sh uploads with $HOME/.ssh/id_rsa
     HOME = '/c/dev/'
     // "#NUMBER" is a pull request; a # would start a comment in the sh command line, so pass
     // the name of the branch that BuildWindowsRelease.sh fetches the pull request into
-    OM_GIT_BRANCH = "${params.GIT_BRANCH.trim().matches('#[0-9]+') ? 'PR_' + params.GIT_BRANCH.trim().substring(1) + '_experimental' : params.GIT_BRANCH.trim()}"
+    OM_GIT_BRANCH = "${(params.GIT_BRANCH ?: 'master').trim().matches('#[0-9]+') ? 'PR_' + (params.GIT_BRANCH ?: 'master').trim().substring(1) + '_experimental' : (params.GIT_BRANCH ?: 'master').trim()}"
+    OM_UPLOAD_DIR = "${(params.UPLOAD_DIR ?: '').trim()}"
+    OM_SSHUSER = "${(params.SSHUSER ?: '').trim() ?: 'adrpo'}"
     OM_REQUIRE_SIGNING = "${params.OM_REQUIRE_SIGNING ? 'yes' : ''}"
     OM_ENABLE_ENCRYPTION = "${params.OM_ENABLE_ENCRYPTION ? 'yes' : ''}"
-    // BuildWindowsRelease.sh builds the encryption release in c:\dev\e\OM64bit
-    OM_DIR = "${params.OM_ENABLE_ENCRYPTION ? 'c:\\dev\\e\\OM64bit' : 'c:\\dev\\OM64bit'}"
-    OM_DIR_MSYS = "${params.OM_ENABLE_ENCRYPTION ? '/c/dev/e/OM64bit' : '/c/dev/OM64bit'}"
-    OM_RELEASES = "${params.OM_ENABLE_ENCRYPTION ? 'c:\\dev\\OpenModelica_releases\\e' : 'c:\\dev\\OpenModelica_releases'}"
+    // BuildWindowsRelease.sh builds the encryption release in e\OM64bit
+    OM_DIR = "${omBuildRoot(params.BUILD_ROOT, params.GIT_BRANCH) + (params.OM_ENABLE_ENCRYPTION ? '\\e' : '') + '\\OM64bit'}"
+    OM_DIR_MSYS = "${omMsysPath(omBuildRoot(params.BUILD_ROOT, params.GIT_BRANCH) + (params.OM_ENABLE_ENCRYPTION ? '\\e' : '') + '\\OM64bit')}"
+    OM_RELEASES = "${omBuildRoot(params.BUILD_ROOT, params.GIT_BRANCH) + '\\OpenModelica_releases' + (params.OM_ENABLE_ENCRYPTION ? '\\e' : '')}"
   }
   stages {
     stage('Prepare') {
       steps {
         script {
-          if (params.GIT_BRANCH.trim().matches('#[0-9]+')) {
-            currentBuild.displayName = "#${env.BUILD_NUMBER} PR ${params.GIT_BRANCH.trim().substring(1)}"
+          if ((params.GIT_BRANCH ?: 'master').trim().matches('#[0-9]+')) {
+            currentBuild.displayName = "#${env.BUILD_NUMBER} PR ${(params.GIT_BRANCH ?: 'master').trim().substring(1)}"
           }
         }
         // kill leftovers from a previous build; taskkill fails when nothing runs
@@ -114,15 +184,15 @@ pipeline {
         }
         bat '''
           set "PATH=%PATH%;C:\\Program Files\\TortoiseSVN\\bin\\;c:\\bin\\jdk\\bin;c:\\bin\\nsis\\;c:\\bin\\git\\bin;c:\\Program Files\\Git\\bin"
-          echo OMDEV: %OMDEV%
+          echo OM_BUILD_ROOT: %OM_BUILD_ROOT%
+          echo OMDEV: %OMDEV% on %OMDEV_BRANCH%
+          if not exist c:\\dev\\ md c:\\dev\\
+          if not exist "%OM_BUILD_ROOT%\\" md "%OM_BUILD_ROOT%"
           if not exist "%OMDEV%" (
-            cd /d c:\\ || exit /b 1
-            git clone https://gitlab.liu.se/OpenModelica/OMDevUCRT.git OMDevUCRT || exit /b 1
+            git clone --branch "%OMDEV_BRANCH%" https://gitlab.liu.se/OpenModelica/OMDevUCRT.git "%OMDEV%" || exit /b 1
             cd /d "%OMDEV%" || exit /b 1
-            git checkout master || exit /b 1
             call SETUP_OMDEV.bat || exit /b 1
           )
-          if not exist c:\\dev\\ md c:\\dev\\
           if not exist "%OM_RELEASES%\\" md "%OM_RELEASES%"
           if not exist c:\\dev\\OMTLMSimulator\\ (
             cd /d c:\\dev\\ || exit /b 1
@@ -141,7 +211,8 @@ pipeline {
 
           rem update OMDev
           cd /d "%OMDEV%" || exit /b 1
-          git checkout master || exit /b 1
+          git fetch origin || exit /b 1
+          git checkout "%OMDEV_BRANCH%" || exit /b 1
           git checkout . || exit /b 1
           git pull || exit /b 1
         '''
@@ -175,7 +246,7 @@ pipeline {
               set "PATH=%PATH%;C:\\Program Files\\TortoiseSVN\\bin\\;c:\\bin\\jdk\\bin;c:\\bin\\nsis\\;c:\\bin\\git\\bin;c:\\Program Files\\Git\\bin"
               cd /d "%OM_RELEASES%" || exit /b 1
               set MSYSTEM=%OMDEV_MSYSTEM%
-              "%OMDEV%\\tools\\msys\\usr\\bin\\sh" --login -c "time %OM_DIR_MSYS%/OMSetup/BuildWindowsRelease.sh adrpo %MAKETHREADS% 64bit %OM_GIT_BRANCH%"
+              "%OMDEV%\\tools\\msys\\usr\\bin\\sh" --login -c "time %OM_DIR_MSYS%/OMSetup/BuildWindowsRelease.sh %OM_SSHUSER% %MAKETHREADS% 64bit %OM_GIT_BRANCH%"
             '''
           }
           if (params.TOKEN_CREDENTIAL) {
