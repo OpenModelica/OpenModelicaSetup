@@ -272,8 +272,10 @@ Section -post SEC0001
   "" "$INSTDIR\icons\omedit.ico" ""
   ${CreateShortcut} "$SMPROGRAMS\$StartMenuGroup\OpenModelica Notebook.lnk" "$INSTDIR\bin\OMNotebook.exe" \
   "" "$INSTDIR\icons\OMNotebook_icon.ico" ""
-  ${CreateShortcut} "$SMPROGRAMS\$StartMenuGroup\OpenModelica Optimization Editor.lnk" "$INSTDIR\bin\OMOptim.exe" \
-  "" "$INSTDIR\icons\omoptim.ico" ""
+  ${If} ${FileExists} "$INSTDIR\bin\OMOptim.exe"
+    ${CreateShortcut} "$SMPROGRAMS\$StartMenuGroup\OpenModelica Optimization Editor.lnk" "$INSTDIR\bin\OMOptim.exe" \
+    "" "$INSTDIR\icons\omoptim.ico" ""
+  ${EndIf}
   ${CreateShortcut} "$SMPROGRAMS\$StartMenuGroup\OpenModelica Shell.lnk" "$INSTDIR\bin\OMShell.exe" \
   "" "$INSTDIR\icons\omshell.ico" ""
   ${CreateShortcut} "$SMPROGRAMS\$StartMenuGroup\OpenModelica Website.lnk" "$INSTDIR\share\doc\omc\OpenModelica Project Online.url" \
