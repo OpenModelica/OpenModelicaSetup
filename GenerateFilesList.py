@@ -127,7 +127,10 @@ if __name__ == "__main__":
   files_to_exclude = [r".*\.git.*"]
   list_files(base_directory, [], files_to_exclude, f, True)
   f.write('${File} "' + args.OPENMODELICASOURCEDIR + r'\OMEdit\OMEditLIB\Resources\icons\omedit.ico" "omedit.ico"' + '\n')
-  f.write('${File} "' + args.OPENMODELICASOURCEDIR + r'\OMOptim\OMOptim\GUI\Resources\omoptim.ico" "omoptim.ico"' + '\n')
+  # OMOptim is removed on master; maintenance/v1.28 still has it.
+  omoptim_icon = args.OPENMODELICASOURCEDIR + r'\OMOptim\OMOptim\GUI\Resources\omoptim.ico'
+  if os.path.exists(args.OPENMODELICAHOME + r'\bin\OMOptim.exe') and os.path.exists(omoptim_icon):
+    f.write('${File} "' + omoptim_icon + '" "omoptim.ico"' + '\n')
   f.write('${File} "' + args.OPENMODELICASOURCEDIR + r'\OMPlot\OMPlot\OMPlotGUI\Resources\icons\omplot.ico" "omplot.ico"' + '\n')
   f.write('${File} "' + args.OPENMODELICASOURCEDIR + r'\OMShell\OMShell\OMShellGUI\Resources\omshell.ico" "omshell.ico"' + '\n')
   f.write('${File} "' + args.OPENMODELICASOURCEDIR + r'\OMNotebook\OMNotebook\OMNotebookGUI\Resources\OMNotebook_icon.ico" "OMNotebook_icon.ico"' + '\n')
