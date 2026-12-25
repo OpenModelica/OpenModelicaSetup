@@ -35,7 +35,9 @@
 //  Use a second job on this same Jenkinsfile with OM_ENABLE_ENCRYPTION on. It builds in its own
 //  tree, c:\dev\e\OM64bit, releases go to c:\dev\OpenModelica_releases\e and are uploaded
 //  to nightly-builds/e/64bit with the -encryption suffix. PrepareEncryption.sh clones or updates
-//  OMEncryption in that tree and decrypts the SEMLA private keys, which needs on the node:
+//  OMEncryption in that tree, on the branch that matches GIT_BRANCH (maintenance/vX.Y for that
+//  maintenance branch and its tags, master otherwise; that branch has to exist in OMEncryption
+//  before the first build of a series), and decrypts the SEMLA private keys, which needs on the node:
 //   - C:\OMEncryptionNeeds\OMPublicKey, a git checkout holding public_key_tool.pem;
 //   - the passphrase of the private keys: a Jenkins "Secret text" credential named by
 //     ENCRYPTION_KEY_CREDENTIAL or, when that is empty, C:\OMEncryptionNeeds\pass-gpg-key.txt.
@@ -223,7 +225,7 @@ pipeline {
               bat '''
                 set "PATH=%PATH%;c:\\bin\\git\\bin;c:\\Program Files\\Git\\bin"
                 set MSYSTEM=%OMDEV_MSYSTEM%
-                "%OMDEV%\\tools\\msys\\usr\\bin\\sh" --login -c "sh %OM_DIR_MSYS%/OMSetup/PrepareEncryption.sh %OM_DIR_MSYS%"
+                "%OMDEV%\\tools\\msys\\usr\\bin\\sh" --login -c "sh %OM_DIR_MSYS%/OMSetup/PrepareEncryption.sh %OM_DIR_MSYS% %OM_GIT_BRANCH%"
               '''
             }
             if (params.ENCRYPTION_KEY_CREDENTIAL) {
